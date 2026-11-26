@@ -1,11 +1,13 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
-#include <memory>
-#include <QMainWindow>
-#include "detector.h"
-#include "yolo_detector.h"
+#include "object_detector.h"
 
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <QMainWindow>
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -26,8 +28,9 @@ private slots:
 
 private:
     Ui::MainWindow *ui;
-    std::unique_ptr<Detector> qdeepDetector_;
-    std::unique_ptr<YoloDetector> yoloDetector_;
+    std::unique_ptr<IObjectDetector> qdeepDetector_;
+    std::unique_ptr<IObjectDetector> yoloDetector_;
     std::vector<std::string> yoloClassNames_;
 };
+
 #endif // MAINWINDOW_H

@@ -32,14 +32,16 @@ if(NOT QDEEP_LIBRARY)
 endif()
 
 set(PROJECT_SOURCES
-        main.cpp
-        mainwindow.cpp
-        mainwindow.h
-        mainwindow.ui
-        detector.h
-        detector.cpp
-        yolo_detector.h
-        yolo_detector.cpp
+        src/main.cpp
+        src/mainwindow.cpp
+        src/mainwindow.h
+        src/detection.h
+        src/object_detector.h
+        src/detectors/qdeep_detector.h
+        src/detectors/qdeep_detector.cpp
+        src/detectors/yolo_onnx_detector.h
+        src/detectors/yolo_onnx_detector.cpp
+        ui/mainwindow.ui
 )
 
 if(${QT_VERSION_MAJOR} GREATER_EQUAL 6)
@@ -83,7 +85,14 @@ configure_file(
     "${CMAKE_BINARY_DIR}/yolov8n.onnx" COPYONLY
 )
 
-target_include_directories(OpenCV_qtUI PRIVATE "${QDEEP_INCLUDE_DIR}")
+target_include_directories(OpenCV_qtUI PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/detectors"
+    "${QDEEP_INCLUDE_DIR}"
+)
+set_property(TARGET OpenCV_qtUI PROPERTY
+    AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/ui"
+)
 target_link_libraries(OpenCV_qtUI PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     ${OpenCV_LIBS}

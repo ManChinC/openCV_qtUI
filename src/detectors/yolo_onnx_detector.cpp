@@ -1,10 +1,10 @@
-#include "yolo_detector.h"
+#include "yolo_onnx_detector.h"
 
 #include <algorithm>
 #include <stdexcept>
 
-YoloDetector::YoloDetector(const std::string& onnxPath, int inputSize,
-                           float confThreshold, float nmsThreshold)
+YoloOnnxDetector::YoloOnnxDetector(const std::string& onnxPath, int inputSize,
+                                   float confThreshold, float nmsThreshold)
     : net_(cv::dnn::readNetFromONNX(onnxPath))
     , inputSize_(inputSize)
     , confThreshold_(confThreshold)
@@ -21,7 +21,7 @@ YoloDetector::YoloDetector(const std::string& onnxPath, int inputSize,
     net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
 }
 
-std::vector<Detection> YoloDetector::detect(const cv::Mat& bgr)
+std::vector<Detection> YoloOnnxDetector::detect(const cv::Mat& bgr)
 {
     if (bgr.empty())
         throw std::invalid_argument("Cannot detect objects in an empty image");

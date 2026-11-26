@@ -1,13 +1,18 @@
 #include "mainwindow.h"
-#include "./ui_mainwindow.h"
-#include <QFileDialog>
+
+#include "detectors/qdeep_detector.h"
+#include "detectors/yolo_onnx_detector.h"
+#include "ui_mainwindow.h"
+
 #include <QCoreApplication>
+#include <QFileDialog>
 #include <QMessageBox>
 #include <algorithm>
+#include <chrono>
+#include <exception>
 #include <fstream>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
-#include <exception>
 
 static std::vector<std::string> loadClassNames(const std::string& path)
 {
@@ -67,9 +72,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     const QString dir = QCoreApplication::applicationDirPath();
     try {
-        qdeepDetector_ = std::make_unique<Detector>(
+        qdeepDetector_ = std::make_unique<QDeepDetector>(
             (dir + "/QDEEP.OD.TINY.PERSON.V10N.CFG").toStdString());
-        yoloDetector_ = std::make_unique<YoloDetector>(
+        yoloDetector_ = std::make_unique<YoloOnnxDetector>(
             (dir + "/yolov8n.onnx").toStdString());
         yoloClassNames_ = loadClassNames((dir + "/coco.names").toStdString());
     } catch (const std::exception& e) {
@@ -84,8 +89,6 @@ MainWindow::~MainWindow()
     delete ui;
 }
 
-
-
 void MainWindow::on_openButton_clicked()
 {
     if (!qdeepDetector_ || !yoloDetector_) {
@@ -93,29 +96,46 @@ void MainWindow::on_openButton_clicked()
         return;
     }
 
-    const QString path = QFileDialog::getOpenFileName(this,"Open the images", QString(),"Images (*.png *.jpg *.jpeg *.bmp)");
-    if (path.isEmpty()) return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, "Open the images", QString(), "Images (*.png *.jpg *.jpeg *.bmp)");
+    if (path.isEmpty())
+        return;
 
     cv::Mat img = cv::imread(path.toStdString());
     if (img.empty()) {
-        QMessageBox::warning(this,"Error","Failed to read image.");
+        QMessageBox::warning(this, "Error", "Failed to read image.");
         return;
     }
 
     std::vector<Detection> yoloDetections;
     std::vector<Detection> qdeepDetections;
+    double yoloElapsedMs = 0.0;
+    double qdeepElapsedMs = 0.0;
     try {
+        const auto yoloStart = std::chrono::steady_clock::now();
         yoloDetections = yoloDetector_->detect(img);
+        yoloElapsedMs = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - yoloStart).count();
+
+        const auto qdeepStart = std::chrono::steady_clock::now();
         qdeepDetections = qdeepDetector_->detect(img);
+        qdeepElapsedMs = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - qdeepStart).count();
     } catch (const std::exception& e) {
         QMessageBox::critical(this, "推論失敗", QString::fromStdString(e.what()));
         return;
     }
 
+    const double yoloFps = yoloElapsedMs > 0.0 ? 1000.0 / yoloElapsedMs : 0.0;
+    const double qdeepFps = qdeepElapsedMs > 0.0 ? 1000.0 / qdeepElapsedMs : 0.0;
     const cv::Mat yoloPanel = makeDetectionPanel(
-        img, yoloDetections, yoloClassNames_, "YOLOv8n", cv::Scalar(255, 100, 0));
+        img, yoloDetections, yoloClassNames_,
+        cv::format("YOLOv8n | %.2f ms | %.1f FPS", yoloElapsedMs, yoloFps),
+        cv::Scalar(255, 100, 0));
     const cv::Mat qdeepPanel = makeDetectionPanel(
-        img, qdeepDetections, {"person"}, "QDEEP", cv::Scalar(0, 220, 0));
+        img, qdeepDetections, {"person"},
+        cv::format("QDEEP | %.2f ms | %.1f FPS", qdeepElapsedMs, qdeepFps),
+        cv::Scalar(0, 220, 0));
     cv::Mat comparison;
     cv::hconcat(yoloPanel, qdeepPanel, comparison);
 
@@ -123,4 +143,3 @@ void MainWindow::on_openButton_clicked()
                                   .scaled(ui->imageLabel->size(), Qt::KeepAspectRatio,
                                           Qt::SmoothTransformation));
 }
-

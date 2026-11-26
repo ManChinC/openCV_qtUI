@@ -1,4 +1,5 @@
-#include "detector.h"
+#include "qdeep_detector.h"
+
 #include <stdexcept>
 
 namespace
@@ -12,7 +13,7 @@ void checkQdeepResult(QRESULT result, const char* operation)
 }
 }
 
-Detector::Detector(const std::string& configPath, float confThreshold)
+QDeepDetector::QDeepDetector(const std::string& configPath, float confThreshold)
     : confThreshold_(confThreshold)
 {
     if (configPath.empty())
@@ -38,13 +39,13 @@ Detector::Detector(const std::string& configPath, float confThreshold)
     }
 }
 
-Detector::~Detector()
+QDeepDetector::~QDeepDetector()
 {
     if (detector_)
         QDEEP_DESTROY_OBJECT_DETECT(detector_);
 }
 
-std::vector<Detection> Detector::detect(const cv::Mat& bgr)
+std::vector<Detection> QDeepDetector::detect(const cv::Mat& bgr)
 {
     if (bgr.empty())
         throw std::invalid_argument("Cannot detect objects in an empty image");
