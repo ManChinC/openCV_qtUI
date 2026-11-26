@@ -3,9 +3,26 @@
 #include <QFileDialog>
 #include <QCoreApplication>
 #include <QMessageBox>
+#include <algorithm>
+#include <fstream>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
-#include <fstream>
+#include <exception>
+
+static std::vector<std::string> loadClassNames(const std::string& path)
+{
+    std::ifstream file(path);
+    if (!file)
+        throw std::runtime_error("Cannot open class names file: " + path);
+
+    std::vector<std::string> names;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty())
+            names.push_back(line);
+    }
+    return names;
+}
 
 static QImage matToQImage(const cv::Mat& bgr)
 {
@@ -15,15 +32,31 @@ static QImage matToQImage(const cv::Mat& bgr)
                   QImage::Format_RGB888).copy();
 }
 
-static std::vector<std::string> loadClassNames(const std::string& path)
+static cv::Mat makeDetectionPanel(const cv::Mat& image,
+                                  const std::vector<Detection>& detections,
+                                  const std::vector<std::string>& classNames,
+                                  const std::string& title,
+                                  const cv::Scalar& color)
 {
-    std::vector<std::string> names;
-    std::ifstream f(path);
-    std::string line;
-    while (std::getline(f, line))
-        if (!line.empty()) names.push_back(line);
+    cv::Mat annotated = image.clone();
+    for (const auto& detection : detections) {
+        const std::string name =
+            detection.classID >= 0 && detection.classID < static_cast<int>(classNames.size())
+                ? classNames[detection.classID]
+                : std::to_string(detection.classID);
+        const std::string label = name + " " + cv::format("%.2f", detection.confidence);
+        cv::rectangle(annotated, detection.box, color, 2);
+        cv::putText(annotated, label,
+                    cv::Point(detection.box.x, std::max(15, detection.box.y - 5)),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.5, color, 1);
+    }
 
-    return names;
+    cv::Mat panel;
+    cv::copyMakeBorder(annotated, panel, 36, 0, 0, 0, cv::BORDER_CONSTANT,
+                       cv::Scalar(40, 40, 40));
+    cv::putText(panel, title, cv::Point(10, 25), cv::FONT_HERSHEY_SIMPLEX,
+                0.7, cv::Scalar(255, 255, 255), 2);
+    return panel;
 }
 
 MainWindow::MainWindow(QWidget *parent)
@@ -34,9 +67,14 @@ MainWindow::MainWindow(QWidget *parent)
 
     const QString dir = QCoreApplication::applicationDirPath();
     try {
-        detector_   = std::make_unique<Detector>((dir + "/yolov8n.onnx").toStdString());
-        classNames_ = loadClassNames((dir + "/coco.names").toStdString());
-    } catch (const cv::Exception& e) {
+        qdeepDetector_ = std::make_unique<Detector>(
+            (dir + "/QDEEP.OD.TINY.PERSON.V10N.CFG").toStdString());
+        yoloDetector_ = std::make_unique<YoloDetector>(
+            (dir + "/yolov8n.onnx").toStdString());
+        yoloClassNames_ = loadClassNames((dir + "/coco.names").toStdString());
+    } catch (const std::exception& e) {
+        qdeepDetector_.reset();
+        yoloDetector_.reset();
         QMessageBox::critical(this, "模型載入失敗", QString::fromStdString(e.what()));
     }
 }
@@ -50,8 +88,8 @@ MainWindow::~MainWindow()
 
 void MainWindow::on_openButton_clicked()
 {
-    if (!detector_) {
-        QMessageBox::warning(this, "Error", "模型沒有載入成功");
+    if (!qdeepDetector_ || !yoloDetector_) {
+        QMessageBox::warning(this, "Error", "至少一個模型沒有載入成功");
         return;
     }
 
@@ -63,35 +101,25 @@ void MainWindow::on_openButton_clicked()
         QMessageBox::warning(this,"Error","Failed to read image.");
         return;
     }
-/*
-    for (const auto& d : detector_->detect(img)){
-        cv::rectangle(img, d.box, cv::Scalar(0, 255, 0), 2);
-        const std::string label = std::to_string(d.classID)+ " "
-                                  + cv::format("%.2f",d.confidence);
-        cv::putText(img, label, d.box.tl() + cv::Point(0, -5),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 0), 1);
-    }
-*/
 
-    std::vector<Detection> dets;
+    std::vector<Detection> yoloDetections;
+    std::vector<Detection> qdeepDetections;
     try {
-        dets = detector_->detect(img);
-    } catch (const cv::Exception& e) {
+        yoloDetections = yoloDetector_->detect(img);
+        qdeepDetections = qdeepDetector_->detect(img);
+    } catch (const std::exception& e) {
         QMessageBox::critical(this, "推論失敗", QString::fromStdString(e.what()));
         return;
     }
 
-    for (const auto& d : dets) {
-        const std::string name = (d.classID >= 0 && d.classID < static_cast<int>(classNames_.size()))
-        ? classNames_[d.classID]
-        : std::to_string(d.classID);
-        const std::string label = name + " " + cv::format("%.2f", d.confidence);
-        cv::rectangle(img, d.box, cv::Scalar(0, 255, 0), 2);
-        cv::putText(img, label, d.box.tl() + cv::Point(0, -5),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 255, 0), 1);
-    }
+    const cv::Mat yoloPanel = makeDetectionPanel(
+        img, yoloDetections, yoloClassNames_, "YOLOv8n", cv::Scalar(255, 100, 0));
+    const cv::Mat qdeepPanel = makeDetectionPanel(
+        img, qdeepDetections, {"person"}, "QDEEP", cv::Scalar(0, 220, 0));
+    cv::Mat comparison;
+    cv::hconcat(yoloPanel, qdeepPanel, comparison);
 
-    ui->imageLabel->setPixmap(QPixmap::fromImage(matToQImage(img))
+    ui->imageLabel->setPixmap(QPixmap::fromImage(matToQImage(comparison))
                                   .scaled(ui->imageLabel->size(), Qt::KeepAspectRatio,
                                           Qt::SmoothTransformation));
 }

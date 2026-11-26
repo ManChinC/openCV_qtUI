@@ -1,58 +1,81 @@
 #include "detector.h"
-#include <algorithm>
+#include <stdexcept>
 
-
-Detector::Detector(const std::string & onnxPath, int inputSize,
-                        float confThreshold, float nmsThreshold)
-    : net_(cv::dnn::readNetFromONNX(onnxPath)), inputSize_(inputSize),confThreshold_(confThreshold),nmsThreshold_(nmsThreshold)
-
+namespace
 {
-    net_.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-    net_.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+void checkQdeepResult(QRESULT result, const char* operation)
+{
+    if (result != QDEEP_RS_SUCCESSFUL) {
+        throw std::runtime_error(std::string(operation) + " failed (QDEEP error "
+                                 + std::to_string(static_cast<unsigned long>(result)) + ")");
+    }
+}
+}
+
+Detector::Detector(const std::string& configPath, float confThreshold)
+    : confThreshold_(confThreshold)
+{
+    if (configPath.empty())
+        throw std::invalid_argument("QDEEP config path must not be empty");
+    if (confThreshold < 0.0f || confThreshold > 1.0f)
+        throw std::invalid_argument("Confidence threshold must be between 0 and 1");
+
+    checkQdeepResult(
+        QDEEP_CREATE_OBJECT_DETECT(
+            QDEEP_GPU_TYPE_DEFAULT, 0,
+            QDEEP_OBJECT_DETECT_CONFIG_MODEL_CUSTOMIZED_LITE_NEW,
+            const_cast<char*>(configPath.c_str()), &detector_),
+        "QDEEP_CREATE_OBJECT_DETECT");
+    if (!detector_)
+        throw std::runtime_error("QDEEP created an empty detector");
+
+    const QRESULT thresholdResult =
+        QDEEP_SET_OBJECT_DETECT_PROPERTY(detector_, confThreshold_);
+    if (thresholdResult != QDEEP_RS_SUCCESSFUL) {
+        QDEEP_DESTROY_OBJECT_DETECT(detector_);
+        detector_ = nullptr;
+        checkQdeepResult(thresholdResult, "QDEEP_SET_OBJECT_DETECT_PROPERTY");
+    }
+}
+
+Detector::~Detector()
+{
+    if (detector_)
+        QDEEP_DESTROY_OBJECT_DETECT(detector_);
 }
 
 std::vector<Detection> Detector::detect(const cv::Mat& bgr)
 {
-    // maintain the shape of square
-    const int side = std::max(bgr.cols, bgr.rows);
-    cv::Mat square = cv::Mat::zeros(side, side, CV_8UC3);
-    bgr.copyTo(square(cv::Rect(0,0,bgr.cols,bgr.rows)));
-    cv::Mat blob = cv::dnn::blobFromImage(square, 1.0 / 255.0,
-                                              cv::Size(inputSize_, inputSize_),
-                                              cv::Scalar(), /*swapRB=*/true, /*crop=*/false);
-    net_.setInput(blob);
-    cv::Mat out = net_.forward();   // [1, 4+C, N]
+    if (bgr.empty())
+        throw std::invalid_argument("Cannot detect objects in an empty image");
+    if (bgr.type() != CV_8UC3)
+        throw std::invalid_argument("QDEEP expects an 8-bit, 3-channel BGR image");
 
-    const int dims = out.size[1];
-    const int n = out.size[2];
-    cv::Mat preds = cv::Mat(dims, n, CV_32F, out.ptr<float>()).t();  // transform to [N, 4+C]
-    const float scale = static_cast<float>(side)/inputSize_;
-
-    std::vector<cv::Rect> boxes;
-    std::vector<float> scores;
-    std::vector<int> ids;
-
-    for (int i=0; i<n; ++i){
-        const float* row = preds.ptr<float>(i);
-        cv::Mat clsScores(1, dims-4, CV_32F, const_cast<float*>(row+4));
-        double maxScore;
-        cv::Point maxLoc;
-        cv::minMaxLoc(clsScores, nullptr, &maxScore, nullptr, &maxLoc);
-        if (maxScore< confThreshold_) continue;
-
-        const float cx = row[0], cy = row[1], w = row[2], h = row[3];
-        boxes.emplace_back(static_cast<int>((cx-w/2)*scale),
-                            static_cast<int>((cy-h/2)*scale),
-                            static_cast<int>(w*scale),
-                           static_cast<int>(h*scale));
-        scores.push_back(static_cast<float>(maxScore));
-        ids.push_back(maxLoc.x);
-    }
-
-    std::vector<int> keep;
-    cv::dnn::NMSBoxes(boxes, scores, confThreshold_, nmsThreshold_, keep);
+    const cv::Mat input = bgr.isContinuous() ? bgr : bgr.clone();
+    constexpr ULONG maxDetections = 256;
+    std::vector<QDEEP_OBJECT_DETECT_BOUNDING_BOX> objects(maxDetections);
+    ULONG objectCount = maxDetections;
+    checkQdeepResult(
+        QDEEP_SET_VIDEO_OBJECT_DETECT_UNCOMPRESSION_BUFFER(
+            detector_, QDEEP_COLORSPACE_TYPE_BGR24,
+            static_cast<ULONG>(input.cols), static_cast<ULONG>(input.rows),
+            input.data, static_cast<ULONG>(input.total() * input.elemSize()),
+            objects.data(), &objectCount),
+        "QDEEP_SET_VIDEO_OBJECT_DETECT_UNCOMPRESSION_BUFFER");
+    if (objectCount > maxDetections)
+        throw std::runtime_error("QDEEP returned more detections than the output buffer can hold");
 
     std::vector<Detection> result;
-    for (int k : keep) result.push_back({ids[k], scores[k], boxes[k]});
+    result.reserve(objectCount);
+    const cv::Rect imageBounds(0, 0, input.cols, input.rows);
+    for (ULONG i = 0; i < objectCount; ++i) {
+        const auto& object = objects[i];
+        const cv::Rect box(static_cast<int>(object.nX), static_cast<int>(object.nY),
+                           static_cast<int>(object.nWidth), static_cast<int>(object.nHeight));
+        const cv::Rect clippedBox = box & imageBounds;
+        if (clippedBox.empty())
+            continue;
+        result.push_back({static_cast<int>(object.nClassID), object.fProbability, clippedBox});
+    }
     return result;
 }

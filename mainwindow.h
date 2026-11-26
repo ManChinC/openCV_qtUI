@@ -4,6 +4,7 @@
 #include <memory>
 #include <QMainWindow>
 #include "detector.h"
+#include "yolo_detector.h"
 
 
 QT_BEGIN_NAMESPACE
@@ -25,7 +26,8 @@ private slots:
 
 private:
     Ui::MainWindow *ui;
-    std::unique_ptr<Detector> detector_;
-    std::vector<std::string> classNames_;
+    std::unique_ptr<Detector> qdeepDetector_;
+    std::unique_ptr<YoloDetector> yoloDetector_;
+    std::vector<std::string> yoloClassNames_;
 };
 #endif // MAINWINDOW_H

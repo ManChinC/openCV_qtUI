@@ -1,8 +1,11 @@
 #ifndef DETECTOR_H
 #define DETECTOR_H
-#include <opencv2/dnn.hpp>
+
+#include <opencv2/core.hpp>
 #include <string>
 #include <vector>
+
+#include <QDEEP.H>
 
 struct Detection {
     int classID;
@@ -13,15 +16,17 @@ struct Detection {
 class Detector
 {
 public:
-    explicit Detector(const std::string& onnxPath, int inputSize = 640,
-                    float confThreshold = 0.25f, float nmsThreshold = 0.45f);
+    explicit Detector(const std::string& configPath, float confThreshold = 0.25f);
+    ~Detector();
+
+    Detector(const Detector&) = delete;
+    Detector& operator=(const Detector&) = delete;
+
     std::vector<Detection> detect(const cv::Mat& bgr);
 
 private:
-    cv::dnn::Net net_;
-    int inputSize_;
+    PVOID detector_ = nullptr;
     float confThreshold_;
-    float nmsThreshold_;
 };
 
 #endif // DETECTOR_H
