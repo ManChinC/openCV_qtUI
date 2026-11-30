@@ -1,13 +1,14 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
-#include "object_detector.h"
+#include "detection.h"
 
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <QMainWindow>
+#include <QString>
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -25,12 +26,15 @@ public:
 
 private slots:
     void on_openButton_clicked();
+    void on_selectEngineButton_clicked();
 
 private:
     Ui::MainWindow *ui;
-    std::unique_ptr<IObjectDetector> qdeepDetector_;
     std::unique_ptr<IObjectDetector> yoloDetector_;
+    std::unique_ptr<IObjectDetector> qdeepDetector_;
+    std::unique_ptr<IObjectDetector> tensorRTDetector_;
     std::vector<std::string> yoloClassNames_;
+    QString tensorRTEnginePath_;
 };
 
 #endif // MAINWINDOW_H

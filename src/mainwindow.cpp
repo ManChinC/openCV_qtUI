@@ -1,20 +1,27 @@
 #include "mainwindow.h"
 
 #include "detectors/qdeep_detector.h"
+#include "detectors/tensorRT_detector.h"
 #include "detectors/yolo_onnx_detector.h"
 #include "ui_mainwindow.h"
 
 #include <QCoreApplication>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QMessageBox>
+#include <QStringList>
+
 #include <algorithm>
 #include <chrono>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
-static std::vector<std::string> loadClassNames(const std::string& path)
+namespace
+{
+std::vector<std::string> loadClassNames(const std::string& path)
 {
     std::ifstream file(path);
     if (!file)
@@ -29,7 +36,7 @@ static std::vector<std::string> loadClassNames(const std::string& path)
     return names;
 }
 
-static QImage matToQImage(const cv::Mat& bgr)
+QImage matToQImage(const cv::Mat& bgr)
 {
     cv::Mat rgb;
     cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
@@ -37,11 +44,11 @@ static QImage matToQImage(const cv::Mat& bgr)
                   QImage::Format_RGB888).copy();
 }
 
-static cv::Mat makeDetectionPanel(const cv::Mat& image,
-                                  const std::vector<Detection>& detections,
-                                  const std::vector<std::string>& classNames,
-                                  const std::string& title,
-                                  const cv::Scalar& color)
+cv::Mat makeDetectionPanel(const cv::Mat& image,
+                           const std::vector<Detection>& detections,
+                           const std::vector<std::string>& classNames,
+                           const std::string& title,
+                           const cv::Scalar& color)
 {
     cv::Mat annotated = image.clone();
     for (const auto& detection : detections) {
@@ -63,24 +70,26 @@ static cv::Mat makeDetectionPanel(const cv::Mat& image,
                 0.7, cv::Scalar(255, 255, 255), 2);
     return panel;
 }
+}
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
+    ui->selectEngineButton->setEnabled(false);
+    connect(ui->tensorRTCheckBox, &QCheckBox::toggled,
+            ui->selectEngineButton, &QPushButton::setEnabled);
+    connect(ui->confidenceSlider, &QSlider::valueChanged, this, [this](int value) {
+        ui->confidenceValueLabel->setText(QString::number(value / 100.0, 'f', 2));
+    });
 
-    const QString dir = QCoreApplication::applicationDirPath();
+    const QString namesPath =
+        QCoreApplication::applicationDirPath() + "/coco.names";
     try {
-        qdeepDetector_ = std::make_unique<QDeepDetector>(
-            (dir + "/QDEEP.OD.TINY.PERSON.V10N.CFG").toStdString());
-        yoloDetector_ = std::make_unique<YoloOnnxDetector>(
-            (dir + "/yolov8n.onnx").toStdString());
-        yoloClassNames_ = loadClassNames((dir + "/coco.names").toStdString());
+        yoloClassNames_ = loadClassNames(namesPath.toStdString());
     } catch (const std::exception& e) {
-        qdeepDetector_.reset();
-        yoloDetector_.reset();
-        QMessageBox::critical(this, "模型載入失敗", QString::fromStdString(e.what()));
+        QMessageBox::warning(this, "Class names unavailable", QString::fromStdString(e.what()));
     }
 }
 
@@ -89,56 +98,105 @@ MainWindow::~MainWindow()
     delete ui;
 }
 
+void MainWindow::on_selectEngineButton_clicked()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, "Select TensorRT engine", tensorRTEnginePath_,
+        "TensorRT engines (*.engine *.plan);;All files (*)");
+    if (path.isEmpty())
+        return;
+
+    tensorRTEnginePath_ = path;
+    ui->enginePathLabel->setText(QFileInfo(path).fileName());
+    ui->enginePathLabel->setToolTip(path);
+}
+
 void MainWindow::on_openButton_clicked()
 {
-    if (!qdeepDetector_ || !yoloDetector_) {
-        QMessageBox::warning(this, "Error", "至少一個模型沒有載入成功");
+    const bool useYolo = ui->yoloCheckBox->isChecked();
+    const bool useQdeep = ui->qdeepCheckBox->isChecked();
+    const bool useTensorRT = ui->tensorRTCheckBox->isChecked();
+    if (!useYolo && !useQdeep && !useTensorRT) {
+        QMessageBox::warning(this, "No model selected", "Select at least one model.");
+        return;
+    }
+    if (useTensorRT && tensorRTEnginePath_.isEmpty()) {
+        QMessageBox::warning(this, "TensorRT engine required",
+                             "Select a .engine or .plan file first.");
         return;
     }
 
     const QString path = QFileDialog::getOpenFileName(
-        this, "Open the images", QString(), "Images (*.png *.jpg *.jpeg *.bmp)");
+        this, "Open an image", QString(), "Images (*.png *.jpg *.jpeg *.bmp)");
     if (path.isEmpty())
         return;
 
-    cv::Mat img = cv::imread(path.toStdString());
-    if (img.empty()) {
-        QMessageBox::warning(this, "Error", "Failed to read image.");
+    const cv::Mat image = cv::imread(path.toStdString());
+    if (image.empty()) {
+        QMessageBox::warning(this, "Image error", "Failed to read the selected image.");
         return;
     }
 
-    std::vector<Detection> yoloDetections;
-    std::vector<Detection> qdeepDetections;
-    double yoloElapsedMs = 0.0;
-    double qdeepElapsedMs = 0.0;
-    try {
-        const auto yoloStart = std::chrono::steady_clock::now();
-        yoloDetections = yoloDetector_->detect(img);
-        yoloElapsedMs = std::chrono::duration<double, std::milli>(
-                            std::chrono::steady_clock::now() - yoloStart).count();
+    const float confidenceThreshold = ui->confidenceSlider->value() / 100.0f;
+    std::vector<cv::Mat> panels;
+    QStringList errors;
+    const auto runModel =
+        [&](bool selected, std::unique_ptr<IObjectDetector>& detector,
+            const QString& name, const std::vector<std::string>& classNames,
+            const cv::Scalar& color,
+            const std::function<std::unique_ptr<IObjectDetector>()>& createDetector) {
+            if (!selected)
+                return;
 
-        const auto qdeepStart = std::chrono::steady_clock::now();
-        qdeepDetections = qdeepDetector_->detect(img);
-        qdeepElapsedMs = std::chrono::duration<double, std::milli>(
-                             std::chrono::steady_clock::now() - qdeepStart).count();
-    } catch (const std::exception& e) {
-        QMessageBox::critical(this, "推論失敗", QString::fromStdString(e.what()));
+            try {
+                if (!detector)
+                    detector = createDetector();
+                detector->setConfidenceThreshold(confidenceThreshold);
+
+                const auto start = std::chrono::steady_clock::now();
+                const std::vector<Detection> detections = detector->detect(image);
+                const double elapsedMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start).count();
+                const double fps = elapsedMs > 0.0 ? 1000.0 / elapsedMs : 0.0;
+                panels.push_back(makeDetectionPanel(
+                    image, detections, classNames,
+                    cv::format("%s | %.2f ms | %.1f FPS",
+                               name.toStdString().c_str(), elapsedMs, fps),
+                    color));
+            } catch (const std::exception& e) {
+                errors.push_back(name + ": " + QString::fromStdString(e.what()));
+            }
+        };
+
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const std::string qdeepConfig =
+        (appDir + "/QDEEP.OD.TINY.PERSON.V10N.CFG").toStdString();
+    const std::string onnxPath = (appDir + "/yolov8n.onnx").toStdString();
+    const std::vector<std::string> personNames = {"person"};
+
+    runModel(useYolo, yoloDetector_, "YOLOv8 ONNX", yoloClassNames_,
+             cv::Scalar(255, 100, 0), [&]() -> std::unique_ptr<IObjectDetector> {
+                 return std::make_unique<YoloOnnxDetector>(onnxPath);
+             });
+    runModel(useQdeep, qdeepDetector_, "QDEEP", personNames,
+             cv::Scalar(0, 220, 0), [&]() -> std::unique_ptr<IObjectDetector> {
+                 return std::make_unique<QDeepDetector>(qdeepConfig, confidenceThreshold);
+             });
+    runModel(useTensorRT, tensorRTDetector_, "TensorRT YOLOv8", yoloClassNames_,
+             cv::Scalar(0, 180, 255), [&]() -> std::unique_ptr<IObjectDetector> {
+                 return std::make_unique<TensorRTDetector>(
+                     tensorRTEnginePath_.toStdString());
+             });
+
+    if (panels.empty()) {
+        QMessageBox::critical(this, "Detection failed", errors.join('\n'));
         return;
     }
+    if (!errors.empty())
+        QMessageBox::warning(this, "Some models failed", errors.join('\n'));
 
-    const double yoloFps = yoloElapsedMs > 0.0 ? 1000.0 / yoloElapsedMs : 0.0;
-    const double qdeepFps = qdeepElapsedMs > 0.0 ? 1000.0 / qdeepElapsedMs : 0.0;
-    const cv::Mat yoloPanel = makeDetectionPanel(
-        img, yoloDetections, yoloClassNames_,
-        cv::format("YOLOv8n | %.2f ms | %.1f FPS", yoloElapsedMs, yoloFps),
-        cv::Scalar(255, 100, 0));
-    const cv::Mat qdeepPanel = makeDetectionPanel(
-        img, qdeepDetections, {"person"},
-        cv::format("QDEEP | %.2f ms | %.1f FPS", qdeepElapsedMs, qdeepFps),
-        cv::Scalar(0, 220, 0));
     cv::Mat comparison;
-    cv::hconcat(yoloPanel, qdeepPanel, comparison);
-
+    cv::hconcat(panels, comparison);
     ui->imageLabel->setPixmap(QPixmap::fromImage(matToQImage(comparison))
                                   .scaled(ui->imageLabel->size(), Qt::KeepAspectRatio,
                                           Qt::SmoothTransformation));

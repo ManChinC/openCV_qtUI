@@ -84,3 +84,10 @@ std::vector<Detection> YoloOnnxDetector::detect(const cv::Mat& bgr)
     }
     return detections;
 }
+
+void YoloOnnxDetector::setConfidenceThreshold(float threshold)
+{
+    if (threshold < 0.0f || threshold > 1.0f)
+        throw std::invalid_argument("YOLO confidence threshold must be between 0 and 1");
+    confThreshold_ = threshold;
+}
