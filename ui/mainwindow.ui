@@ -102,20 +102,20 @@
        </widget>
       </item>
       <item>
-       <widget class="QPushButton" name="selectEngineButton">
+       <widget class="QLabel" name="engineLabel">
         <property name="text">
-         <string>Select .engine...</string>
+         <string>TensorRT engine:</string>
         </property>
        </widget>
       </item>
       <item>
-       <widget class="QLabel" name="enginePathLabel">
-        <property name="text">
-         <string>No TensorRT engine selected</string>
+       <widget class="QComboBox" name="tensorRTEngineComboBox">
+        <property name="enabled">
+         <bool>false</bool>
         </property>
         <property name="minimumSize">
          <size>
-          <width>180</width>
+          <width>220</width>
           <height>0</height>
          </size>
         </property>

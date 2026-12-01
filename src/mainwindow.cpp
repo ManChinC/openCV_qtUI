@@ -6,8 +6,8 @@
 #include "ui_mainwindow.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileDialog>
-#include <QFileInfo>
 #include <QMessageBox>
 #include <QStringList>
 
@@ -77,12 +77,29 @@ MainWindow::MainWindow(QWidget *parent)
     , ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
-    ui->selectEngineButton->setEnabled(false);
-    connect(ui->tensorRTCheckBox, &QCheckBox::toggled,
-            ui->selectEngineButton, &QPushButton::setEnabled);
     connect(ui->confidenceSlider, &QSlider::valueChanged, this, [this](int value) {
         ui->confidenceValueLabel->setText(QString::number(value / 100.0, 'f', 2));
     });
+
+    const QString modelsPath = QDir(QCoreApplication::applicationDirPath())
+                                   .absoluteFilePath("../models");
+    const QDir modelsDirectory(modelsPath);
+    const QStringList engineFiles =
+        modelsDirectory.entryList({"*.engine"}, QDir::Files, QDir::Name);
+    for (const QString& engineFile : engineFiles) {
+        ui->tensorRTEngineComboBox->addItem(
+            engineFile, modelsDirectory.absoluteFilePath(engineFile));
+    }
+
+    const bool hasTensorRTEngines = !engineFiles.isEmpty();
+    ui->tensorRTCheckBox->setEnabled(hasTensorRTEngines);
+    ui->tensorRTEngineComboBox->setEnabled(
+        hasTensorRTEngines && ui->tensorRTCheckBox->isChecked());
+    ui->tensorRTCheckBox->setToolTip(
+        hasTensorRTEngines ? QString()
+                           : "No .engine files found in the models directory.");
+    connect(ui->tensorRTCheckBox, &QCheckBox::toggled,
+            ui->tensorRTEngineComboBox, &QComboBox::setEnabled);
 
     const QString namesPath =
         QCoreApplication::applicationDirPath() + "/coco.names";
@@ -98,19 +115,6 @@ MainWindow::~MainWindow()
     delete ui;
 }
 
-void MainWindow::on_selectEngineButton_clicked()
-{
-    const QString path = QFileDialog::getOpenFileName(
-        this, "Select TensorRT engine", tensorRTEnginePath_,
-        "TensorRT engines (*.engine *.plan);;All files (*)");
-    if (path.isEmpty())
-        return;
-
-    tensorRTEnginePath_ = path;
-    ui->enginePathLabel->setText(QFileInfo(path).fileName());
-    ui->enginePathLabel->setToolTip(path);
-}
-
 void MainWindow::on_openButton_clicked()
 {
     const bool useYolo = ui->yoloCheckBox->isChecked();
@@ -120,9 +124,11 @@ void MainWindow::on_openButton_clicked()
         QMessageBox::warning(this, "No model selected", "Select at least one model.");
         return;
     }
-    if (useTensorRT && tensorRTEnginePath_.isEmpty()) {
+    const QString tensorRTEnginePath =
+        ui->tensorRTEngineComboBox->currentData().toString();
+    if (useTensorRT && tensorRTEnginePath.isEmpty()) {
         QMessageBox::warning(this, "TensorRT engine required",
-                             "Select a .engine or .plan file first.");
+                             "No TensorRT .engine file was found in the models directory.");
         return;
     }
 
@@ -174,6 +180,9 @@ void MainWindow::on_openButton_clicked()
     const std::string onnxPath = (appDir + "/yolov8n.onnx").toStdString();
     const std::vector<std::string> personNames = {"person"};
 
+    if (tensorRTDetector_ && tensorRTEngineLoadedPath_ != tensorRTEnginePath)
+        tensorRTDetector_.reset();
+
     runModel(useYolo, yoloDetector_, "YOLOv8 ONNX", yoloClassNames_,
              cv::Scalar(255, 100, 0), [&]() -> std::unique_ptr<IObjectDetector> {
                  return std::make_unique<YoloOnnxDetector>(onnxPath);
@@ -184,8 +193,10 @@ void MainWindow::on_openButton_clicked()
              });
     runModel(useTensorRT, tensorRTDetector_, "TensorRT YOLOv8", yoloClassNames_,
              cv::Scalar(0, 180, 255), [&]() -> std::unique_ptr<IObjectDetector> {
-                 return std::make_unique<TensorRTDetector>(
-                     tensorRTEnginePath_.toStdString());
+                 auto detector = std::make_unique<TensorRTDetector>(
+                     tensorRTEnginePath.toStdString());
+                 tensorRTEngineLoadedPath_ = tensorRTEnginePath;
+                 return detector;
              });
 
     if (panels.empty()) {

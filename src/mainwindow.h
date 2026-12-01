@@ -26,7 +26,6 @@ public:
 
 private slots:
     void on_openButton_clicked();
-    void on_selectEngineButton_clicked();
 
 private:
     Ui::MainWindow *ui;
@@ -34,7 +33,7 @@ private:
     std::unique_ptr<IObjectDetector> qdeepDetector_;
     std::unique_ptr<IObjectDetector> tensorRTDetector_;
     std::vector<std::string> yoloClassNames_;
-    QString tensorRTEnginePath_;
+    QString tensorRTEngineLoadedPath_;
 };
 
 #endif // MAINWINDOW_H
