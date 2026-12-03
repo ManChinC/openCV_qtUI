@@ -17,6 +17,10 @@ find_path(TENSORRT_INCLUDE_DIR NvInfer.h
     PATH_SUFFIXES aarch64-linux-gnu x86_64-linux-gnu
 )
 find_library(TENSORRT_LIBRARY NAMES nvinfer)
+find_path(TENSORRT_ONNX_PARSER_INCLUDE_DIR NvOnnxParser.h
+    PATH_SUFFIXES aarch64-linux-gnu x86_64-linux-gnu
+)
+find_library(TENSORRT_ONNX_PARSER_LIBRARY NAMES nvonnxparser)
 find_path(CUDA_INCLUDE_DIR cuda_runtime_api.h
     PATHS /usr/local/cuda/include
 )
@@ -25,6 +29,7 @@ find_library(CUDART_LIBRARY NAMES cudart
           "/usr/local/cuda/targets/${CMAKE_SYSTEM_PROCESSOR}-linux/lib"
 )
 if(NOT TENSORRT_INCLUDE_DIR OR NOT TENSORRT_LIBRARY OR
+   NOT TENSORRT_ONNX_PARSER_INCLUDE_DIR OR NOT TENSORRT_ONNX_PARSER_LIBRARY OR
    NOT CUDA_INCLUDE_DIR OR NOT CUDART_LIBRARY)
     message(FATAL_ERROR "TensorRT and CUDA development files are required")
 endif()
@@ -63,8 +68,12 @@ set(PROJECT_SOURCES
         src/detectors/qdeep_detector.cpp
         src/detectors/yolo_onnx_detector.h
         src/detectors/yolo_onnx_detector.cpp
+        src/detectors/model_catalog.h
+        src/detectors/model_catalog.cpp
         src/detectors/tensorRT_detector.h
         src/detectors/tensorRT_detector.cpp
+        src/tensorrt_engine_builder.h
+        src/tensorrt_engine_builder.cpp
         ui/mainwindow.ui
 )
 
@@ -107,12 +116,8 @@ configure_file(
     "${CMAKE_BINARY_DIR}/QDEEP.OD.TINY.PERSON.V10N.WEIGHTS" COPYONLY
 )
 configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/models/coco.names"
-    "${CMAKE_BINARY_DIR}/coco.names" COPYONLY
-)
-configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/models/yolov8n.onnx"
-    "${CMAKE_BINARY_DIR}/yolov8n.onnx" COPYONLY
+    "${CMAKE_CURRENT_SOURCE_DIR}/config/model_catalog.json"
+    "${CMAKE_BINARY_DIR}/model_catalog.json" COPYONLY
 )
 
 target_include_directories(OpenCV_qtUI PRIVATE
@@ -120,6 +125,7 @@ target_include_directories(OpenCV_qtUI PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/detectors"
     "${QDEEP_INCLUDE_DIR}"
     "${TENSORRT_INCLUDE_DIR}"
+    "${TENSORRT_ONNX_PARSER_INCLUDE_DIR}"
     "${CUDA_INCLUDE_DIR}"
 )
 set_property(TARGET OpenCV_qtUI PROPERTY
@@ -130,6 +136,7 @@ target_link_libraries(OpenCV_qtUI PRIVATE
     ${OpenCV_LIBS}
     "${QDEEP_LIBRARY}"
     "${TENSORRT_LIBRARY}"
+    "${TENSORRT_ONNX_PARSER_LIBRARY}"
     "${CUDART_LIBRARY}"
 )
 if(UNIX AND NOT APPLE)

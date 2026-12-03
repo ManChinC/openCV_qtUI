@@ -2,6 +2,7 @@
 #define MAINWINDOW_H
 
 #include "detection.h"
+#include "detectors/model_catalog.h"
 
 #include <memory>
 #include <string>
@@ -32,7 +33,8 @@ private:
     std::unique_ptr<IObjectDetector> yoloDetector_;
     std::unique_ptr<IObjectDetector> qdeepDetector_;
     std::unique_ptr<IObjectDetector> tensorRTDetector_;
-    std::vector<std::string> yoloClassNames_;
+    std::vector<ModelCatalogEntry> modelCatalog_;
+    QString yoloOnnxLoadedPath_;
     QString tensorRTEngineLoadedPath_;
 };
 

@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "detectors/qdeep_detector.h"
+#include "tensorrt_engine_builder.h"
 #include "detectors/tensorRT_detector.h"
 #include "detectors/yolo_onnx_detector.h"
 #include "ui_mainwindow.h"
@@ -8,6 +9,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QStringList>
 
@@ -81,33 +83,26 @@ MainWindow::MainWindow(QWidget *parent)
         ui->confidenceValueLabel->setText(QString::number(value / 100.0, 'f', 2));
     });
 
-    const QString modelsPath = QDir(QCoreApplication::applicationDirPath())
-                                   .absoluteFilePath("../models");
-    const QDir modelsDirectory(modelsPath);
-    const QStringList engineFiles =
-        modelsDirectory.entryList({"*.engine"}, QDir::Files, QDir::Name);
-    for (const QString& engineFile : engineFiles) {
-        ui->tensorRTEngineComboBox->addItem(
-            engineFile, modelsDirectory.absoluteFilePath(engineFile));
-    }
-
-    const bool hasTensorRTEngines = !engineFiles.isEmpty();
-    ui->tensorRTCheckBox->setEnabled(hasTensorRTEngines);
-    ui->tensorRTEngineComboBox->setEnabled(
-        hasTensorRTEngines && ui->tensorRTCheckBox->isChecked());
-    ui->tensorRTCheckBox->setToolTip(
-        hasTensorRTEngines ? QString()
-                           : "No .engine files found in the models directory.");
-    connect(ui->tensorRTCheckBox, &QCheckBox::toggled,
-            ui->tensorRTEngineComboBox, &QComboBox::setEnabled);
-
-    const QString namesPath =
-        QCoreApplication::applicationDirPath() + "/coco.names";
+    const QString appDirectory = QCoreApplication::applicationDirPath();
     try {
-        yoloClassNames_ = loadClassNames(namesPath.toStdString());
+        modelCatalog_ = loadModelCatalog(appDirectory + "/model_catalog.json");
+        for (const ModelCatalogEntry& model : modelCatalog_) {
+            ui->modelComboBox->addItem(QString::fromStdString(model.displayName),
+                                       QString::fromStdString(model.id));
+        }
     } catch (const std::exception& e) {
-        QMessageBox::warning(this, "Class names unavailable", QString::fromStdString(e.what()));
+        QMessageBox::warning(this, "Model catalog unavailable",
+                             QString::fromStdString(e.what()));
     }
+
+    const bool hasModels = !modelCatalog_.empty();
+    if (!hasModels) {
+        ui->yoloCheckBox->setChecked(false);
+        ui->tensorRTCheckBox->setChecked(false);
+    }
+    ui->yoloCheckBox->setEnabled(hasModels);
+    ui->tensorRTCheckBox->setEnabled(hasModels);
+    ui->modelComboBox->setEnabled(hasModels);
 }
 
 MainWindow::~MainWindow()
@@ -124,12 +119,45 @@ void MainWindow::on_openButton_clicked()
         QMessageBox::warning(this, "No model selected", "Select at least one model.");
         return;
     }
-    const QString tensorRTEnginePath =
-        ui->tensorRTEngineComboBox->currentData().toString();
-    if (useTensorRT && tensorRTEnginePath.isEmpty()) {
-        QMessageBox::warning(this, "TensorRT engine required",
-                             "No TensorRT .engine file was found in the models directory.");
+    const QString selectedModelId = ui->modelComboBox->currentData().toString();
+    const auto selectedModel = std::find_if(
+        modelCatalog_.begin(), modelCatalog_.end(), [&](const ModelCatalogEntry& model) {
+            return QString::fromStdString(model.id) == selectedModelId;
+        });
+    if ((useYolo || useTensorRT) && selectedModel == modelCatalog_.end()) {
+        QMessageBox::warning(this, "No detection model available",
+                             "Select a model from the model catalog.");
         return;
+    }
+    if ((useYolo || useTensorRT)
+        && selectedModel->architecture != "yolov8_detect") {
+        QMessageBox::warning(this, "Unsupported model architecture",
+                             "The selected model architecture does not have a detector "
+                             "adapter yet.");
+        return;
+    }
+
+    const QString modelsPath = QDir(QCoreApplication::applicationDirPath())
+                                   .absoluteFilePath("../models");
+    const QString onnxPath = selectedModel == modelCatalog_.end()
+        ? QString()
+        : QDir(modelsPath).absoluteFilePath(
+              QString::fromStdString(selectedModel->onnxFile));
+    const QString enginePath = onnxPath.isEmpty()
+        ? QString()
+        : QDir(modelsPath).absoluteFilePath(
+              QString::fromStdString(selectedModel->engineFile));
+    std::vector<std::string> modelClassNames;
+    if (useYolo || useTensorRT) {
+        try {
+            const QString namesPath = QDir(modelsPath).absoluteFilePath(
+                QString::fromStdString(selectedModel->classNamesFile));
+            modelClassNames = loadClassNames(namesPath.toStdString());
+        } catch (const std::exception& e) {
+            QMessageBox::warning(this, "Class names unavailable",
+                                 QString::fromStdString(e.what()));
+            return;
+        }
     }
 
     const QString path = QFileDialog::getOpenFileName(
@@ -177,25 +205,47 @@ void MainWindow::on_openButton_clicked()
     const QString appDir = QCoreApplication::applicationDirPath();
     const std::string qdeepConfig =
         (appDir + "/QDEEP.OD.TINY.PERSON.V10N.CFG").toStdString();
-    const std::string onnxPath = (appDir + "/yolov8n.onnx").toStdString();
     const std::vector<std::string> personNames = {"person"};
 
-    if (tensorRTDetector_ && tensorRTEngineLoadedPath_ != tensorRTEnginePath)
+    if (yoloDetector_ && yoloOnnxLoadedPath_ != onnxPath)
+        yoloDetector_.reset();
+    if (tensorRTDetector_ && tensorRTEngineLoadedPath_ != enginePath)
         tensorRTDetector_.reset();
 
-    runModel(useYolo, yoloDetector_, "YOLOv8 ONNX", yoloClassNames_,
+    const QString modelDisplayName =
+        selectedModel == modelCatalog_.end()
+            ? QString()
+            : QString::fromStdString(selectedModel->displayName);
+    const QString onnxModelLabel = modelDisplayName + " ONNX";
+    const QString tensorRTModelLabel = modelDisplayName + " TensorRT";
+    runModel(useYolo, yoloDetector_, onnxModelLabel, modelClassNames,
              cv::Scalar(255, 100, 0), [&]() -> std::unique_ptr<IObjectDetector> {
-                 return std::make_unique<YoloOnnxDetector>(onnxPath);
+                 if (!QFileInfo(onnxPath).isFile())
+                     throw std::runtime_error("ONNX model file does not exist: "
+                                              + onnxPath.toStdString());
+                 auto detector = std::make_unique<YoloOnnxDetector>(
+                     onnxPath.toStdString(), selectedModel->inputSize,
+                     confidenceThreshold, selectedModel->nmsThreshold);
+                 yoloOnnxLoadedPath_ = onnxPath;
+                 return detector;
              });
     runModel(useQdeep, qdeepDetector_, "QDEEP", personNames,
              cv::Scalar(0, 220, 0), [&]() -> std::unique_ptr<IObjectDetector> {
                  return std::make_unique<QDeepDetector>(qdeepConfig, confidenceThreshold);
              });
-    runModel(useTensorRT, tensorRTDetector_, "TensorRT YOLOv8", yoloClassNames_,
+    runModel(useTensorRT, tensorRTDetector_, tensorRTModelLabel, modelClassNames,
              cv::Scalar(0, 180, 255), [&]() -> std::unique_ptr<IObjectDetector> {
+                 if (!QFileInfo(enginePath).isFile()) {
+                     if (!QFileInfo(onnxPath).isFile())
+                         throw std::runtime_error("ONNX model file does not exist: "
+                                                  + onnxPath.toStdString());
+                     buildTensorRTEngine(onnxPath.toStdString(), enginePath.toStdString(),
+                                         selectedModel->inputSize);
+                 }
                  auto detector = std::make_unique<TensorRTDetector>(
-                     tensorRTEnginePath.toStdString());
-                 tensorRTEngineLoadedPath_ = tensorRTEnginePath;
+                     enginePath.toStdString(), selectedModel->inputSize,
+                     confidenceThreshold, selectedModel->nmsThreshold);
+                 tensorRTEngineLoadedPath_ = enginePath;
                  return detector;
              });
 

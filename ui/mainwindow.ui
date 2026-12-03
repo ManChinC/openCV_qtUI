@@ -102,14 +102,14 @@
        </widget>
       </item>
       <item>
-       <widget class="QLabel" name="engineLabel">
-        <property name="text">
-         <string>TensorRT engine:</string>
+       <widget class="QLabel" name="modelLabel">
+       <property name="text">
+        <string>Model:</string>
         </property>
        </widget>
       </item>
       <item>
-       <widget class="QComboBox" name="tensorRTEngineComboBox">
+       <widget class="QComboBox" name="modelComboBox">
         <property name="enabled">
          <bool>false</bool>
         </property>
