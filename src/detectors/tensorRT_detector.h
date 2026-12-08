@@ -18,7 +18,7 @@ public:
 class TensorRTDetector final : public IObjectDetector
 {
 public:
-    explicit TensorRTDetector(const std::string& enginePath, int inputSize = 640,
+    TensorRTDetector(const std::string& enginePath, int inputSize = 640,
                               float confThreshold = 0.25f, float nmsThreshold = 0.45f);
     ~TensorRTDetector() override;
 
@@ -36,8 +36,6 @@ private:
     std::unique_ptr<nvinfer1::ICudaEngine> engine_;
     std::unique_ptr<nvinfer1::IExecutionContext> context_;
 
-    std::string inputName_;
-    std::string outputName_;
     nvinfer1::Dims outputDims_{};
     nvinfer1::DataType inputType_ = nvinfer1::DataType::kFLOAT;
     nvinfer1::DataType outputType_ = nvinfer1::DataType::kFLOAT;

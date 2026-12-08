@@ -23,6 +23,15 @@
 
 namespace
 {
+enum ModelItemRole
+{
+    OnnxPathRole = Qt::UserRole + 1,
+    EnginePathRole,
+    ClassNamesPathRole,
+    OnnxExistsRole,
+    EngineExistsRole
+};
+
 std::vector<std::string> loadClassNames(const std::string& path)
 {
     std::ifstream file(path);
@@ -84,11 +93,38 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     const QString appDirectory = QCoreApplication::applicationDirPath();
+    const QDir modelsDir(QDir(appDirectory).absoluteFilePath("../models"));
     try {
         modelCatalog_ = loadModelCatalog(appDirectory + "/model_catalog.json");
         for (const ModelCatalogEntry& model : modelCatalog_) {
-            ui->modelComboBox->addItem(QString::fromStdString(model.displayName),
-                                       QString::fromStdString(model.id));
+            const QString onnxPath =
+                modelsDir.filePath(QString::fromStdString(model.onnxFile));
+            const QString enginePath =
+                modelsDir.filePath(QString::fromStdString(model.engineFile));
+            const QString classNamesPath =
+                modelsDir.filePath(QString::fromStdString(model.classNamesFile));
+            const bool hasOnnx = QFileInfo(onnxPath).isFile();
+            const bool hasEngine = QFileInfo(enginePath).isFile();
+
+            QString status;
+            if (!hasOnnx && !hasEngine)
+                status = " [ONNX/engine missing]";
+            else if (!hasOnnx)
+                status = " [ONNX missing; engine available]";
+            else if (!hasEngine)
+                status = " [engine will build on use]";
+            else
+                status = " [ONNX and engine available]";
+
+            const int index = ui->modelComboBox->count();
+            ui->modelComboBox->addItem(
+                QString::fromStdString(model.displayName) + status,
+                QString::fromStdString(model.id));
+            ui->modelComboBox->setItemData(index, onnxPath, OnnxPathRole);
+            ui->modelComboBox->setItemData(index, enginePath, EnginePathRole);
+            ui->modelComboBox->setItemData(index, classNamesPath, ClassNamesPathRole);
+            ui->modelComboBox->setItemData(index, hasOnnx, OnnxExistsRole);
+            ui->modelComboBox->setItemData(index, hasEngine, EngineExistsRole);
         }
     } catch (const std::exception& e) {
         QMessageBox::warning(this, "Model catalog unavailable",
@@ -96,13 +132,23 @@ MainWindow::MainWindow(QWidget *parent)
     }
 
     const bool hasModels = !modelCatalog_.empty();
-    if (!hasModels) {
-        ui->yoloCheckBox->setChecked(false);
-        ui->tensorRTCheckBox->setChecked(false);
-    }
-    ui->yoloCheckBox->setEnabled(hasModels);
-    ui->tensorRTCheckBox->setEnabled(hasModels);
     ui->modelComboBox->setEnabled(hasModels);
+    const auto updateModelAvailability = [this](int index) {
+        const bool hasOnnx =
+            index >= 0 && ui->modelComboBox->itemData(index, OnnxExistsRole).toBool();
+        const bool hasEngine =
+            index >= 0 && ui->modelComboBox->itemData(index, EngineExistsRole).toBool();
+        ui->yoloCheckBox->setEnabled(hasOnnx);
+        ui->tensorRTCheckBox->setEnabled(hasOnnx || hasEngine);
+        if (!hasOnnx)
+            ui->yoloCheckBox->setChecked(false);
+        if (!hasOnnx && !hasEngine)
+            ui->tensorRTCheckBox->setChecked(false);
+    };
+    connect(ui->modelComboBox,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, updateModelAvailability);
+    updateModelAvailability(ui->modelComboBox->currentIndex());
 }
 
 MainWindow::~MainWindow()
@@ -124,35 +170,44 @@ void MainWindow::on_openButton_clicked()
         modelCatalog_.begin(), modelCatalog_.end(), [&](const ModelCatalogEntry& model) {
             return QString::fromStdString(model.id) == selectedModelId;
         });
+    const int selectedModelIndex = ui->modelComboBox->currentIndex();
+    QString onnxPath;
+    QString enginePath;
+    QString classNamesPath;
+    bool hasOnnx = false;
+    bool hasEngine = false;
+    if (selectedModelIndex >= 0) {
+        onnxPath =
+            ui->modelComboBox->itemData(selectedModelIndex, OnnxPathRole).toString();
+        enginePath =
+            ui->modelComboBox->itemData(selectedModelIndex, EnginePathRole).toString();
+        classNamesPath =
+            ui->modelComboBox->itemData(selectedModelIndex, ClassNamesPathRole).toString();
+        hasOnnx =
+            ui->modelComboBox->itemData(selectedModelIndex, OnnxExistsRole).toBool();
+        hasEngine =
+            ui->modelComboBox->itemData(selectedModelIndex, EngineExistsRole).toBool();
+    }
     if ((useYolo || useTensorRT) && selectedModel == modelCatalog_.end()) {
         QMessageBox::warning(this, "No detection model available",
                              "Select a model from the model catalog.");
         return;
     }
-    if ((useYolo || useTensorRT)
-        && selectedModel->architecture != "yolov8_detect") {
-        QMessageBox::warning(this, "Unsupported model architecture",
-                             "The selected model architecture does not have a detector "
-                             "adapter yet.");
+    if (useYolo && !hasOnnx) {
+        QMessageBox::warning(this, "ONNX model unavailable",
+                             "The selected model's ONNX file was not found.");
+        return;
+    }
+    if (useTensorRT && !hasEngine && !hasOnnx) {
+        QMessageBox::warning(this, "TensorRT model unavailable",
+                             "Neither a TensorRT engine nor its ONNX source was found.");
         return;
     }
 
-    const QString modelsPath = QDir(QCoreApplication::applicationDirPath())
-                                   .absoluteFilePath("../models");
-    const QString onnxPath = selectedModel == modelCatalog_.end()
-        ? QString()
-        : QDir(modelsPath).absoluteFilePath(
-              QString::fromStdString(selectedModel->onnxFile));
-    const QString enginePath = onnxPath.isEmpty()
-        ? QString()
-        : QDir(modelsPath).absoluteFilePath(
-              QString::fromStdString(selectedModel->engineFile));
     std::vector<std::string> modelClassNames;
     if (useYolo || useTensorRT) {
         try {
-            const QString namesPath = QDir(modelsPath).absoluteFilePath(
-                QString::fromStdString(selectedModel->classNamesFile));
-            modelClassNames = loadClassNames(namesPath.toStdString());
+            modelClassNames = loadClassNames(classNamesPath.toStdString());
         } catch (const std::exception& e) {
             QMessageBox::warning(this, "Class names unavailable",
                                  QString::fromStdString(e.what()));
@@ -205,7 +260,7 @@ void MainWindow::on_openButton_clicked()
     const QString appDir = QCoreApplication::applicationDirPath();
     const std::string qdeepConfig =
         (appDir + "/QDEEP.OD.TINY.PERSON.V10N.CFG").toStdString();
-    const std::vector<std::string> personNames = {"person"};
+    const std::vector<std::string> personNames = {"Person"};
 
     if (yoloDetector_ && yoloOnnxLoadedPath_ != onnxPath)
         yoloDetector_.reset();
@@ -220,9 +275,6 @@ void MainWindow::on_openButton_clicked()
     const QString tensorRTModelLabel = modelDisplayName + " TensorRT";
     runModel(useYolo, yoloDetector_, onnxModelLabel, modelClassNames,
              cv::Scalar(255, 100, 0), [&]() -> std::unique_ptr<IObjectDetector> {
-                 if (!QFileInfo(onnxPath).isFile())
-                     throw std::runtime_error("ONNX model file does not exist: "
-                                              + onnxPath.toStdString());
                  auto detector = std::make_unique<YoloOnnxDetector>(
                      onnxPath.toStdString(), selectedModel->inputSize,
                      confidenceThreshold, selectedModel->nmsThreshold);
@@ -235,12 +287,18 @@ void MainWindow::on_openButton_clicked()
              });
     runModel(useTensorRT, tensorRTDetector_, tensorRTModelLabel, modelClassNames,
              cv::Scalar(0, 180, 255), [&]() -> std::unique_ptr<IObjectDetector> {
-                 if (!QFileInfo(enginePath).isFile()) {
-                     if (!QFileInfo(onnxPath).isFile())
-                         throw std::runtime_error("ONNX model file does not exist: "
-                                                  + onnxPath.toStdString());
-                     buildTensorRTEngine(onnxPath.toStdString(), enginePath.toStdString(),
-                                         selectedModel->inputSize);
+                 if (!hasEngine) {
+                     if (!hasOnnx)
+                         throw std::runtime_error(
+                             "Neither a TensorRT engine nor its ONNX source was found.");
+                     buildTensorRTEngine(onnxPath.toStdString(), enginePath.toStdString());
+                     hasEngine = true;
+                     ui->modelComboBox->setItemData(
+                         selectedModelIndex, true, EngineExistsRole);
+                     ui->modelComboBox->setItemText(
+                         selectedModelIndex,
+                         QString::fromStdString(selectedModel->displayName)
+                             + " [ONNX and engine available]");
                  }
                  auto detector = std::make_unique<TensorRTDetector>(
                      enginePath.toStdString(), selectedModel->inputSize,

@@ -3,7 +3,6 @@
 
 #include <string>
 
-void buildTensorRTEngine(const std::string& onnxPath, const std::string& enginePath,
-                         int inputSize);
+void buildTensorRTEngine(const std::string& onnxPath, const std::string& enginePath);
 
 #endif // TENSORRT_ENGINE_BUILDER_H

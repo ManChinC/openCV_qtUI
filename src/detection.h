@@ -2,12 +2,17 @@
 #define DETECTION_H
 
 #include <opencv2/core.hpp>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 struct Detection {
     int classID;
     float confidence;
     cv::Rect box;
+    std::optional<std::uint64_t> objectId;
+    std::vector<cv::Point> trajectory;
+    std::vector<float> featureVector;
 };
 
 class IObjectDetector
