@@ -1,0 +1,14 @@
+{
+  "models": [
+    {
+      "id": "yolov8n",
+      "displayName": "YOLOv8n",
+      "architecture": "yolov8_detect",
+      "onnxFile": "yolov8n.onnx",
+      "engineFile": "yolov8n_fp16.engine",
+      "classNamesFile": "coco.names",
+      "inputSize": 640,
+      "nmsThreshold": 0.45
+    }
+  ]
+}
