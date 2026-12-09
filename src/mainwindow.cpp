@@ -320,3 +320,4 @@ void MainWindow::on_openButton_clicked()
                                   .scaled(ui->imageLabel->size(), Qt::KeepAspectRatio,
                                           Qt::SmoothTransformation));
 }
+

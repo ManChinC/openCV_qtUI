@@ -72,18 +72,17 @@ QDeepDetector::QDeepDetector(const std::string& configPath, float confThreshold)
 
     std::cerr << "[QDEEP] START begin" << std::endl;
     const auto startStartedAt = std::chrono::steady_clock::now();
-    const QRESULT startResult = QDEEP_START_OBJECT_DETECT(detector_);
+    
+    //start detection
+    QRESULT startResult = QDEEP_START_OBJECT_DETECT(detector_);
     std::cerr << "[QDEEP] START returned, result="
               << static_cast<unsigned long>(startResult) << std::endl;
     std::cerr << "[QDEEP] START elapsed: "
               << std::chrono::duration<double, std::milli>(
                      std::chrono::steady_clock::now() - startStartedAt).count()
               << " ms" << std::endl;
-    if (startResult != QDEEP_RS_SUCCESSFUL) {
-        QDEEP_DESTROY_OBJECT_DETECT(detector_);
-        detector_ = nullptr;
-        checkQdeepResult(startResult, "QDEEP_START_OBJECT_DETECT");
-    }
+              
+
     started_ = true;
     std::cerr << "[QDEEP] INITIALIZATION total: "
               << std::chrono::duration<double, std::milli>(

@@ -30,8 +30,8 @@ void buildTensorRTEngine(const std::string& onnxPath, const std::string& engineP
         throw std::runtime_error("ONNX model file does not exist: " + onnxPath);
 
     BuilderLogger logger;
-    std::unique_ptr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(logger));
-    std::unique_ptr<nvinfer1::IBuilderConfig> config(builder->createBuilderConfig());
+    std::unique_ptr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(logger));//config->setFlag(BuilderFlag::kFP16);
+    std::unique_ptr<nvinfer1::IBuilderConfig> config(builder->createBuilderConfig()); 
     std::unique_ptr<nvinfer1::INetworkDefinition> network(builder->createNetworkV2(0U));
     std::unique_ptr<nvonnxparser::IParser> parser(
         nvonnxparser::createParser(*network, logger));
