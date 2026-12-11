@@ -38,10 +38,6 @@ QDeepDetector::QDeepDetector(const std::string& configPath, float confThreshold)
         throw std::invalid_argument("QDEEP config path must not be empty");
 
     std::string mutableConfigPath = configPath;
-    //計時測試
-    const auto initializationStartedAt = std::chrono::steady_clock::now();
-    std::cerr << "[QDEEP] CREATE begin" << std::endl;
-    const auto createStartedAt = std::chrono::steady_clock::now();
     //
     const QRESULT createResult = QDEEP_CREATE_OBJECT_DETECT(
         QDEEP_GPU_TYPE_DEFAULT, 0,
@@ -49,10 +45,6 @@ QDeepDetector::QDeepDetector(const std::string& configPath, float confThreshold)
         mutableConfigPath.data(), &detector_,
         QDEEP_OBJECT_DETECT_FLAG_TRAJECTORY_TRACKING, nullptr
     );
-    std::cerr << "[QDEEP] CREATE elapsed: "
-              << std::chrono::duration<double, std::milli>(
-                     std::chrono::steady_clock::now() - createStartedAt).count()
-              << " ms" << std::endl;
 
     if (createResult != QDEEP_RS_SUCCESSFUL) {
         if (detector_) {
@@ -69,25 +61,13 @@ QDeepDetector::QDeepDetector(const std::string& configPath, float confThreshold)
         throw std::runtime_error("QDEEP created an empty detector");
 
     QDEEP_SET_OBJECT_DETECT_PROPERTY(detector_, confThreshold_);
-
-    std::cerr << "[QDEEP] START begin" << std::endl;
-    const auto startStartedAt = std::chrono::steady_clock::now();
     
     //start detection
     QRESULT startResult = QDEEP_START_OBJECT_DETECT(detector_);
     std::cerr << "[QDEEP] START returned, result="
               << static_cast<unsigned long>(startResult) << std::endl;
-    std::cerr << "[QDEEP] START elapsed: "
-              << std::chrono::duration<double, std::milli>(
-                     std::chrono::steady_clock::now() - startStartedAt).count()
-              << " ms" << std::endl;
-              
 
     started_ = true;
-    std::cerr << "[QDEEP] INITIALIZATION total: "
-              << std::chrono::duration<double, std::milli>(
-                     std::chrono::steady_clock::now() - initializationStartedAt).count()
-              << " ms" << std::endl;
 }
 
 QDeepDetector::~QDeepDetector()
@@ -125,7 +105,7 @@ std::vector<Detection> QDeepDetector::detect(const cv::Mat& bgr)
             static_cast<ULONG>(input.cols), static_cast<ULONG>(input.rows),
             input.data, static_cast<ULONG>(input.total() * input.elemSize()),
             objects.data(), &objectCount,
-            0,0,static_cast<ULONG>(input.cols),static_cast<ULONG>(input.rows)/2),
+            0,0,static_cast<ULONG>(input.cols),static_cast<ULONG>(input.rows)),  //input.rows/2測試完成
         "QDEEP_SET_VIDEO_OBJECT_DETECT_UNCOMPRESSION_BUFFER");
     if (objectCount > maxDetections)
         throw std::runtime_error("QDEEP returned more detections than the output buffer can hold");

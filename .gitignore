@@ -1,8 +1,9 @@
 build*/
 benchmarks/
+models/
 *.o
 *.so
 *.a
 *.pro.user
 CMakeLists.txt.user
-models/
+*.json
