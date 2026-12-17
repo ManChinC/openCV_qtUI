@@ -48,18 +48,62 @@ void buildTensorRTEngine(const std::string& onnxPath, const std::string& engineP
     config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, 1ULL << 30);
     const nvinfer1::Dims& dims = input->getDimensions();
     if (dims.nbDims !=4)
-        throw std::runtime_error("Expected one NCHW input tensor");
-
+        throw std::runtime_error("Expected  a 4-D image input tensor");
+    
+    bool isDynamic = false;
     for (int i = 0; i < dims.nbDims; ++i) {
-        if (dims.d[i] <= 0)
-            throw std::runtime_error("Dynamic input dimensions are not supported");
+        if (dims.d[i] <= 0) isDynamic = true;
     }
+    if (isDynamic) {
+        // 用 channel=3 的位置判斷版型
+        int hIdx = 0, wIdx = 0;
+        if (dims.d[3] == 3)      { hIdx = 1; wIdx = 2; }   // NHWC
+        else if (dims.d[1] == 3) { hIdx = 2; wIdx = 3; }   // NCHW
+        else
+            throw std::runtime_error("Cannot tell NHWC from NCHW: channel dimension is not 3");
+
+        nvinfer1::Dims minD = dims, optD = dims, maxD = dims;
+        for (int i = 0; i < dims.nbDims; ++i) {
+            if (dims.d[i] == -1)                      // 動態維度先給 1，下面再把 H、W 覆蓋掉
+                minD.d[i] = optD.d[i] = maxD.d[i] = 1;
+        }
+
+        auto setHW = [&](nvinfer1::Dims& d, int h, int w) {
+            if (dims.d[hIdx] == -1) d.d[hIdx] = h;
+            if (dims.d[wIdx] == -1) d.d[wIdx] = w;
+        };
+        setHW(minD,   32,   32);
+        setHW(optD,  480,  640);
+        setHW(maxD, 1080, 1920);
+
+        // 動態 batch
+        if (dims.d[0] == -1) {
+            minD.d[0] = 1;
+            optD.d[0] = 1;   
+            maxD.d[0] = 4;   
+        }
+
+
+        nvinfer1::IOptimizationProfile* profile = builder->createOptimizationProfile();
+        const char* name = input->getName();
+        profile->setDimensions(name, nvinfer1::OptProfileSelector::kMIN, minD);
+        profile->setDimensions(name, nvinfer1::OptProfileSelector::kOPT, optD);
+        profile->setDimensions(name, nvinfer1::OptProfileSelector::kMAX, maxD);
+
+        if (!profile->isValid())
+            throw std::runtime_error("Invalid TensorRT optimization profile");
+        config->addOptimizationProfile(profile);
+    }
+
+
     //Model serialization and saving to file
     std::unique_ptr<nvinfer1::IHostMemory> serialized(
         builder->buildSerializedNetwork(*network, *config));
     const std::filesystem::path target(enginePath);
-    
+    if (!serialized)
+        throw std::runtime_error("TensorRT failed to build the engine for: " + onnxPath);
     std::error_code error;
+
     //先寫到暫存檔enginePath + '.tmp'，再rename到enginePath，避免多執行緒同時寫入造成檔案毀損
     const std::filesystem::path temporary(enginePath + ".tmp");
     {

@@ -4,6 +4,7 @@
 #include <opencv2/dnn.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -58,6 +59,8 @@ std::size_t elementSize(nvinfer1::DataType type, const char* tensorName)
         return sizeof(float);
     case nvinfer1::DataType::kHALF:
         return sizeof(__half);
+    case nvinfer1::DataType::kUINT8:
+        return sizeof(std::uint8_t);
     default:
         throw std::runtime_error(std::string("Unsupported TensorRT data type for tensor: ")
                                  + tensorName);
@@ -107,32 +110,73 @@ TensorRTDetector::TensorRTDetector(const std::string& enginePath, int inputSize,
         if (!inputName || !outputName)
             throw std::runtime_error("Could not identify YOLO input and output tensors");
 
+
+        inputName_ = inputName;
+        inputType_ = engine_->getTensorDataType(inputName);
+        outputType_ = engine_->getTensorDataType(outputName);
+
         const nvinfer1::Dims engineInputDims = engine_->getTensorShape(inputName);
         if (engineInputDims.nbDims != 4)
-            throw std::runtime_error("Expected a YOLO input tensor with NCHW dimensions");
+            throw std::runtime_error("Expected a 4-D input tensor");
 
-        nvinfer1::Dims requestedInputDims{};
-        requestedInputDims.nbDims = 4;
-        requestedInputDims.d[0] = 1;
-        requestedInputDims.d[1] = 3;
-        requestedInputDims.d[2] = inputSize_;
-        requestedInputDims.d[3] = inputSize_;
-        bool hasDynamicInputDimension = false;
-        for (int i = 0; i < requestedInputDims.nbDims; ++i) {
+        hasDynamicInputDimension_ = false;
+        for (int i = 0; i < engineInputDims.nbDims; ++i) {
             if (engineInputDims.d[i] == -1)
-                hasDynamicInputDimension = true;
-            else if (engineInputDims.d[i] != requestedInputDims.d[i])
-                throw std::runtime_error("Engine input shape does not match 1x3xinputSizexinputSize");
+                hasDynamicInputDimension_ = true;
         }
-        if (hasDynamicInputDimension
-            && !context_->setInputShape(inputName, requestedInputDims))
-            throw std::runtime_error("Could not set the TensorRT input shape");
 
-        const nvinfer1::Dims resolvedInputDims =
-            context_->getTensorShape(inputName);
-        inputCount_ = tensorVolume(resolvedInputDims, inputName);
-        if (inputCount_ != static_cast<std::size_t>(3) * inputSize_ * inputSize_)
-            throw std::runtime_error("Resolved TensorRT input shape is not 1x3xSxS");
+        // uint8 + channel 在最後 (NHWC) => 前處理已併入 engine，輸入是原始 BGR 影像
+        bool isUint8      = (inputType_ == nvinfer1::DataType::kUINT8); 
+        bool lastDimIs3   = (engineInputDims.d[3] == 3);               
+        bool secondNotIs3 = (engineInputDims.d[1] != 3);                
+
+        embeddedPreprocess_ = isUint8 && lastDimIs3 && secondNotIs3;
+
+        if (embeddedPreprocess_) {
+            if (hasDynamicInputDimension_) {
+                minInputDims_ = engine_->getProfileShape(
+                    inputName, 0, nvinfer1::OptProfileSelector::kMIN);
+                maxInputDims_ = engine_->getProfileShape(
+                    inputName, 0, nvinfer1::OptProfileSelector::kMAX);
+            } else {
+                minInputDims_ = maxInputDims_ = engineInputDims;
+            }
+            // detect() 一次只處理一張，batch 範圍必須包含 1
+            if (minInputDims_.d[0] > 1 || maxInputDims_.d[0] < 1)
+                throw std::runtime_error("Engine batch range does not include 1");
+
+            // buffer 只配一次，所以照 MAX 配；每幀再用 setInputShape 指定實際大小
+            const nvinfer1::Dims4 maxShape{1, maxInputDims_.d[1], maxInputDims_.d[2], 3};
+            if (hasDynamicInputDimension_
+                && !context_->setInputShape(inputName, maxShape))
+                throw std::runtime_error("Could not set the maximum TensorRT input shape");
+            inputCount_ = tensorVolume(maxShape, inputName);
+        } else {
+            if (inputType_ != nvinfer1::DataType::kFLOAT
+                && inputType_ != nvinfer1::DataType::kHALF)
+                throw std::runtime_error("Engine without embedded preprocessing needs a float or half input");
+
+            nvinfer1::Dims requestedInputDims{};
+            requestedInputDims.nbDims = 4;
+            requestedInputDims.d[0] = 1;
+            requestedInputDims.d[1] = 3;
+            requestedInputDims.d[2] = inputSize_;
+            requestedInputDims.d[3] = inputSize_;
+            for (int i = 0; i < requestedInputDims.nbDims; ++i) {
+                if (engineInputDims.d[i] != -1
+                    && engineInputDims.d[i] != requestedInputDims.d[i])
+                    throw std::runtime_error("Engine input shape does not match 1x3xinputSizexinputSize");
+            }
+            if (hasDynamicInputDimension_
+                && !context_->setInputShape(inputName, requestedInputDims))
+                throw std::runtime_error("Could not set the TensorRT input shape");
+
+            const nvinfer1::Dims resolvedInputDims =
+                context_->getTensorShape(inputName);
+            inputCount_ = tensorVolume(resolvedInputDims, inputName);
+            if (inputCount_ != static_cast<std::size_t>(3) * inputSize_ * inputSize_)
+                throw std::runtime_error("Resolved TensorRT input shape is not 1x3xSxS");
+        }
 
         outputDims_ = context_->getTensorShape(outputName);
         // buffer allocation 可以直接抓buffer size
@@ -140,14 +184,13 @@ TensorRTDetector::TensorRTDetector(const std::string& enginePath, int inputSize,
             throw std::runtime_error("Expected YOLO output dimensions [1, features, candidates]");
         outputCount_ = tensorVolume(outputDims_, outputName);
 
-        inputType_ = engine_->getTensorDataType(inputName);
-        outputType_ = engine_->getTensorDataType(outputName);
         inputBytes_ = inputCount_ * elementSize(inputType_, inputName);
         outputBytes_ = outputCount_ * elementSize(outputType_, outputName);
         // 配記憶體 allocation memory 
-        cudaMalloc(&deviceInput_, inputBytes_);
-        cudaMalloc(&deviceOutput_, outputBytes_);
-        cudaStreamCreate(&stream_);
+        if (cudaMalloc(&deviceInput_, inputBytes_) != cudaSuccess
+            || cudaMalloc(&deviceOutput_, outputBytes_) != cudaSuccess
+            || cudaStreamCreate(&stream_) != cudaSuccess)
+            throw std::runtime_error("CUDA buffer or stream allocation failed");
 
         if (!context_->setTensorAddress(inputName, deviceInput_)
             || !context_->setTensorAddress(outputName, deviceOutput_))
@@ -196,33 +239,54 @@ std::vector<Detection> TensorRTDetector::detect(const cv::Mat& bgr)
         throw std::invalid_argument("TensorRT YOLO expects an 8-bit, 3-channel BGR image");
 
     const int side = std::max(bgr.cols, bgr.rows);
-    cv::Mat square = cv::Mat::zeros(side, side, CV_8UC3);
-    bgr.copyTo(square(cv::Rect(0, 0, bgr.cols, bgr.rows)));
-    const cv::Mat blob = cv::dnn::blobFromImage(
-        square, 1.0 / 255.0, cv::Size(inputSize_, inputSize_),
-        cv::Scalar(), true, false, CV_32F);
-    if (blob.total() != inputCount_)
-        throw std::runtime_error("Preprocessed input size does not match the TensorRT engine");
+    if (embeddedPreprocess_){
+        const int h=bgr.rows, w=bgr.cols;
+         
+        if (h < minInputDims_.d[1] || h > maxInputDims_.d[1]
+            || w < minInputDims_.d[2] || w > maxInputDims_.d[2])
+            throw std::invalid_argument("Image size is outside the engine's supported range");
 
-    const float* inputFloats = blob.ptr<float>();
-    std::vector<__half> halfInput;
-    if (inputType_ == nvinfer1::DataType::kFLOAT) {
-        cudaMemcpyAsync(deviceInput_, inputFloats, inputBytes_,
-                                  cudaMemcpyHostToDevice, stream_);
+
+       
+        if (hasDynamicInputDimension_
+            && !context_->setInputShape(inputName_, nvinfer1::Dims4{1, h, w, 3}))
+            throw std::runtime_error("Could not set the TensorRT input shape");
+        const cv::Mat src = bgr.isContinuous() ? bgr : bgr.clone();
+        cudaMemcpyAsync(deviceInput_, src.data,
+                        static_cast<std::size_t>(h) * w * 3,
+                        cudaMemcpyHostToDevice, stream_);
     } else {
-        halfInput.resize(inputCount_);
-        std::transform(inputFloats, inputFloats + inputCount_, halfInput.begin(),
-                       [] (float value) { return __float2half(value); });
-        cudaMemcpyAsync(deviceInput_, halfInput.data(), inputBytes_,
-                                  cudaMemcpyHostToDevice, stream_);
+        cv::Mat square = cv::Mat::zeros(side, side, CV_8UC3);
+        bgr.copyTo(square(cv::Rect(0, 0, bgr.cols, bgr.rows)));
+        const cv::Mat blob = cv::dnn::blobFromImage(
+            square, 1.0 / 255.0, cv::Size(inputSize_, inputSize_),
+            cv::Scalar(), true, false, CV_32F);
+        if (blob.total() != inputCount_)
+            throw std::runtime_error("Preprocessed input size does not match the TensorRT engine");
+
+        const float* inputFloats = blob.ptr<float>();
+        std::vector<__half> halfInput;
+        if (inputType_ == nvinfer1::DataType::kFLOAT) {
+            cudaMemcpyAsync(deviceInput_, inputFloats, inputBytes_,
+                                    cudaMemcpyHostToDevice, stream_);
+        } else {
+            halfInput.resize(inputCount_);
+            std::transform(inputFloats, inputFloats + inputCount_, halfInput.begin(),
+                        [] (float value) { return __float2half(value); });
+            cudaMemcpyAsync(deviceInput_, halfInput.data(), inputBytes_,
+                                    cudaMemcpyHostToDevice, stream_);
+        }
+
     }
 
     if (!(*context_).enqueueV3(stream_)) // batching -> stream (多執行緒 and 多進程 cuda stream會遇到的問題)
         throw std::runtime_error("TensorRT enqueueV3 failed");
     cudaStreamSynchronize(stream_);
+    
+
 
     std::vector<float> outputFloats;
-    std::vector<__half> outputHalfs; // 
+    std::vector<__half> outputHalfs; 
     if (outputType_ == nvinfer1::DataType::kFLOAT) {
         outputFloats.resize(outputCount_);
         cudaMemcpy(outputFloats.data(), deviceOutput_, outputBytes_,
@@ -274,39 +338,6 @@ std::vector<Detection> TensorRTDetector::detect(const cv::Mat& bgr)
 
         dets.push_back({box, confidence, classId});
     }
-
-    /*
-    std::vector<cv::Rect> boxes;
-    std::vector<float> scores;
-    std::vector<int> classIds;
-       
-    for (int i = 0; i < candidateCount; ++i) {
-        int classId = 0;
-        float confidence = valueAt(i, 4);
-        for (int feature = 5; feature < featureCount; ++feature) {
-            const float score = valueAt(i, feature);
-            if (score > confidence) {  //取feature中最大的score，並且記錄classId
-                confidence = score;
-                classId = feature - 4;
-            }
-        }
-        if (confidence < confThreshold_)
-            continue;
-
-        const float centerX = valueAt(i, 0);
-        const float centerY = valueAt(i, 1);
-        const float width = valueAt(i, 2);
-        const float height = valueAt(i, 3);
-        const float scale = static_cast<float>(side) / inputSize_;
-        boxes.emplace_back(
-            static_cast<int>((centerX - width / 2.0f) * scale),
-            static_cast<int>((centerY - height / 2.0f) * scale),
-            static_cast<int>(width * scale),
-            static_cast<int>(height * scale));
-        scores.emplace_back(confidence);
-        classIds.emplace_back(classId);
-    }
-*/
 
     std::vector<cv::Rect> nmsBoxes;
     std::vector<float> nmsScores;

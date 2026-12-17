@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>1000</width>
-    <height>700</height>
+    <width>1023</width>
+    <height>724</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -103,8 +103,8 @@
       </item>
       <item>
        <widget class="QLabel" name="modelLabel">
-       <property name="text">
-        <string>Model:</string>
+        <property name="text">
+         <string>Model:</string>
         </property>
        </widget>
       </item>
@@ -139,6 +139,16 @@
       </property>
      </widget>
     </item>
+    <item>
+     <widget class="QFrame" name="Qframe">
+      <property name="frameShape">
+       <enum>QFrame::StyledPanel</enum>
+      </property>
+      <property name="frameShadow">
+       <enum>QFrame::Raised</enum>
+      </property>
+     </widget>
+    </item>
    </layout>
   </widget>
   <widget class="QMenuBar" name="menubar">
@@ -146,8 +156,8 @@
     <rect>
      <x>0</x>
      <y>0</y>
-     <width>1000</width>
-     <height>27</height>
+     <width>1023</width>
+     <height>28</height>
     </rect>
    </property>
   </widget>

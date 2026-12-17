@@ -14,6 +14,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <exception>
 #include <fstream>
@@ -62,23 +63,67 @@ cv::Mat makeDetectionPanel(const cv::Mat& image,
                            const cv::Scalar& color)
 {
     cv::Mat annotated = image.clone();
+    // Everything scales with the image so text stays readable after the
+    // panels are shrunk to fit the display.
+    const double imageScale = std::max(1.0, std::max(image.cols, image.rows) / 640.0);
     for (const auto& detection : detections) {
         const std::string name =
             detection.classID >= 0 && detection.classID < static_cast<int>(classNames.size())
                 ? classNames[detection.classID]
                 : std::to_string(detection.classID);
         const std::string label = name + " " + cv::format("%.2f", detection.confidence);
-        cv::rectangle(annotated, detection.box, color, 2);
+        const int boxThickness = std::max(2, static_cast<int>(std::lround(2 * imageScale)));
+        cv::rectangle(annotated, detection.box, color, boxThickness);
+
+        // Label font follows the box size, then fits within the box width.
+        const int boxSpan = std::min(detection.box.width, detection.box.height * 2);
+        double fontScale = std::clamp(boxSpan / 160.0, 0.35, 1.0) * imageScale;
+        const int textThickness = std::max(1, static_cast<int>(std::lround(fontScale * 1.5)));
+        int baseline = 0;
+        cv::Size textSize = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX,
+                                            fontScale, textThickness, &baseline);
+        if (detection.box.width > 0 && textSize.width > detection.box.width) {
+            fontScale = std::max(0.25, fontScale * detection.box.width / textSize.width);
+            textSize = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX,
+                                       fontScale, textThickness, &baseline);
+        }
+        const int labelH = textSize.height + baseline + 2;
+        const int top = std::max(0, detection.box.y - labelH);
+        cv::rectangle(annotated,
+                      cv::Rect(detection.box.x, top, textSize.width + 4, labelH),
+                      color, cv::FILLED);
         cv::putText(annotated, label,
-                    cv::Point(detection.box.x, std::max(15, detection.box.y - 5)),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.5, color, 1);
+                    cv::Point(detection.box.x + 2, top + textSize.height + 1),
+                    cv::FONT_HERSHEY_SIMPLEX, fontScale, cv::Scalar(0, 0, 0),
+                    textThickness, cv::LINE_AA);
     }
 
+    // Title bar height and font scale with the image; shrink to fit the width.
+    const int barHeight = static_cast<int>(std::lround(36 * imageScale));
     cv::Mat panel;
-    cv::copyMakeBorder(annotated, panel, 36, 0, 0, 0, cv::BORDER_CONSTANT,
+    cv::copyMakeBorder(annotated, panel, barHeight, 0, 0, 0, cv::BORDER_CONSTANT,
                        cv::Scalar(40, 40, 40));
-    cv::putText(panel, title, cv::Point(10, 25), cv::FONT_HERSHEY_SIMPLEX,
-                0.7, cv::Scalar(255, 255, 255), 2);
+    const int margin = static_cast<int>(std::lround(10 * imageScale));
+    const int maxWidth = std::max(1, panel.cols - 2 * margin);
+    double fontScale = 0.7 * imageScale;
+    int thickness = std::max(1, static_cast<int>(std::lround(2 * imageScale)));
+    int baseline = 0;
+    // Fit against a fixed reference title (longest typical one) so every panel
+    // gets the same font size regardless of its own title length.
+    const std::string reference = "YOLOv8n TensorRT | 000.00 ms | 00.0 FPS";
+    cv::Size textSize = cv::getTextSize(reference, cv::FONT_HERSHEY_SIMPLEX, fontScale, thickness, &baseline);
+    if (textSize.width > maxWidth) {
+        fontScale = std::max(0.2, fontScale * maxWidth / textSize.width);
+        thickness = std::max(1, static_cast<int>(std::lround(fontScale * 2.5)));
+    }
+    textSize = cv::getTextSize(title, cv::FONT_HERSHEY_SIMPLEX, fontScale, thickness, &baseline);
+    if (textSize.width > maxWidth) {  // unusually long custom model name
+        fontScale = std::max(0.2, fontScale * maxWidth / textSize.width);
+        textSize = cv::getTextSize(title, cv::FONT_HERSHEY_SIMPLEX, fontScale, thickness, &baseline);
+    }
+    cv::putText(panel, title, cv::Point(margin, (barHeight + textSize.height) / 2),
+                cv::FONT_HERSHEY_SIMPLEX, fontScale, cv::Scalar(255, 255, 255),
+                thickness, cv::LINE_AA);
     return panel;
 }
 }
