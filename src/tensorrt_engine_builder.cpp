@@ -74,7 +74,7 @@ void buildTensorRTEngine(const std::string& onnxPath, const std::string& engineP
         };
         setHW(minD,   32,   32);
         setHW(optD,  480,  640);
-        setHW(maxD, 1080, 1920);
+        setHW(maxD, 1088, 1920);
 
         // 動態 batch
         if (dims.d[0] == -1) {

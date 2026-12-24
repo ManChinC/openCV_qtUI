@@ -19,6 +19,26 @@
       "classNamesFile": "coco.names",
       "inputSize": 640,
       "nmsThreshold": 0.45
+    },
+    {
+      "id": "yolo26n",
+      "displayName": "YOLO26n",
+      "architecture": "yolov8_detect",
+      "onnxFile": "yolo26n.onnx",
+      "engineFile": "yolo26n_static_fp16.engine",
+      "classNamesFile": "coco.names",
+      "inputSize": 640,
+      "nmsThreshold": 0.45
+    },
+    {
+      "id": "yolo26n_pre",
+      "displayName": "YOLO26n (dynamic)",
+      "architecture": "yolov8_detect",
+      "onnxFile": "yolo26n_pre.onnx",
+      "engineFile": "yolo26n_dyn_fp16.engine",
+      "classNamesFile": "coco.names",
+      "inputSize": 640,
+      "nmsThreshold": 0.45
     }
   ]
 }

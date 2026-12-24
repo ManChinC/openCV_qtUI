@@ -41,6 +41,7 @@ private:
     bool embeddedPreprocess_ = false;
     bool hasDynamicInputDimension_ = false;
     const char* inputName_ = nullptr;   // 指向 engine_ 內部字串，engine_ 存活期間有效
+    const char* outputName_ = nullptr;  // 新增
     nvinfer1::Dims minInputDims_{};     // 動態輸入可接受的範圍（靜態時 min == max）
     nvinfer1::Dims maxInputDims_{};
     nvinfer1::DataType inputType_ = nvinfer1::DataType::kFLOAT;

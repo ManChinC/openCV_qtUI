@@ -2,7 +2,7 @@
 
 #include <cuda_fp16.h>
 #include <opencv2/dnn.hpp>
-
+#include <cmath>
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -112,6 +112,7 @@ TensorRTDetector::TensorRTDetector(const std::string& enginePath, int inputSize,
 
 
         inputName_ = inputName;
+        outputName_ = outputName;
         inputType_ = engine_->getTensorDataType(inputName);
         outputType_ = engine_->getTensorDataType(outputName);
 
@@ -131,7 +132,6 @@ TensorRTDetector::TensorRTDetector(const std::string& enginePath, int inputSize,
         bool secondNotIs3 = (engineInputDims.d[1] != 3);                
 
         embeddedPreprocess_ = isUint8 && lastDimIs3 && secondNotIs3;
-
         if (embeddedPreprocess_) {
             if (hasDynamicInputDimension_) {
                 minInputDims_ = engine_->getProfileShape(
@@ -147,6 +147,7 @@ TensorRTDetector::TensorRTDetector(const std::string& enginePath, int inputSize,
 
             // buffer 只配一次，所以照 MAX 配；每幀再用 setInputShape 指定實際大小
             const nvinfer1::Dims4 maxShape{1, maxInputDims_.d[1], maxInputDims_.d[2], 3};
+            
             if (hasDynamicInputDimension_
                 && !context_->setInputShape(inputName, maxShape))
                 throw std::runtime_error("Could not set the maximum TensorRT input shape");
@@ -237,22 +238,24 @@ std::vector<Detection> TensorRTDetector::detect(const cv::Mat& bgr)
         throw std::invalid_argument("Cannot detect objects in an empty image");
     if (bgr.type() != CV_8UC3)
         throw std::invalid_argument("TensorRT YOLO expects an 8-bit, 3-channel BGR image");
-
+    
+    cv::Mat padded;
     const int side = std::max(bgr.cols, bgr.rows);
     if (embeddedPreprocess_){
-        const int h=bgr.rows, w=bgr.cols;
-         
+        const int h = static_cast<int>(std::ceil(bgr.rows / 32.0)) * 32;
+        const int w = static_cast<int>(std::ceil(bgr.cols /32.0)) * 32;
+        
         if (h < minInputDims_.d[1] || h > maxInputDims_.d[1]
             || w < minInputDims_.d[2] || w > maxInputDims_.d[2])
             throw std::invalid_argument("Image size is outside the engine's supported range");
-
-
        
         if (hasDynamicInputDimension_
             && !context_->setInputShape(inputName_, nvinfer1::Dims4{1, h, w, 3}))
             throw std::runtime_error("Could not set the TensorRT input shape");
-        const cv::Mat src = bgr.isContinuous() ? bgr : bgr.clone();
-        cudaMemcpyAsync(deviceInput_, src.data,
+
+        cv::copyMakeBorder(bgr, padded, 0, h - bgr.rows, 0, w - bgr.cols,
+                           cv::BORDER_CONSTANT | cv::BORDER_ISOLATED, cv::Scalar());
+        cudaMemcpyAsync(deviceInput_,  padded.data,
                         static_cast<std::size_t>(h) * w * 3,
                         cudaMemcpyHostToDevice, stream_);
     } else {
@@ -283,23 +286,26 @@ std::vector<Detection> TensorRTDetector::detect(const cv::Mat& bgr)
         throw std::runtime_error("TensorRT enqueueV3 failed");
     cudaStreamSynchronize(stream_);
     
+    const nvinfer1::Dims outDims = context_->getTensorShape(outputName_);
+    const std::size_t count = tensorVolume(outDims, "output");
+    const std::size_t bytes = count * elementSize(outputType_, "output");
 
 
     std::vector<float> outputFloats;
     std::vector<__half> outputHalfs; 
     if (outputType_ == nvinfer1::DataType::kFLOAT) {
-        outputFloats.resize(outputCount_);
-        cudaMemcpy(outputFloats.data(), deviceOutput_, outputBytes_,
+        outputFloats.resize(count);
+        cudaMemcpy(outputFloats.data(), deviceOutput_, bytes,
                              cudaMemcpyDeviceToHost);
     } else {
         outputHalfs.resize(outputCount_);
-        cudaMemcpy(outputHalfs.data(), deviceOutput_, outputBytes_,
+        cudaMemcpy(outputHalfs.data(), deviceOutput_, bytes,
                              cudaMemcpyDeviceToHost);
     }
 
     const bool channelsFirst = outputDims_.d[1] < outputDims_.d[2];
     const int featureCount = channelsFirst ? outputDims_.d[1] : outputDims_.d[2];
-    const int candidateCount = channelsFirst ? outputDims_.d[2] : outputDims_.d[1];
+    const int candidateCount = channelsFirst ? outDims.d[2] : outDims.d[1];
     if (featureCount < 5)
         throw std::runtime_error("YOLO output has too few features");
 
@@ -318,7 +324,7 @@ std::vector<Detection> TensorRTDetector::detect(const cv::Mat& bgr)
     std::vector<candidateBox> dets;
     std::vector<float> classScores;
     classScores.reserve(featureCount - 4);
-    const float scale = static_cast<float>(side) / inputSize_;
+    const float scale =  embeddedPreprocess_ ? 1.0f: static_cast<float>(side) / inputSize_;
 
     for (int i = 0; i< candidateCount; ++i){
         classScores.clear();
